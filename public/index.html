@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secure Connect - Chat tester</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 24px auto; padding: 0 12px; color: #222; }
+  fieldset { margin-bottom: 14px; border: 1px solid #ccc; border-radius: 6px; }
+  input, button { padding: 6px 8px; margin: 2px; }
+  #log { height: 280px; overflow-y: auto; border: 1px solid #ccc; border-radius: 6px; padding: 8px; background: #fafafa; }
+  #log p { margin: 3px 0; }
+  .sys { color: #777; font-style: italic; }
+  .announce { color: #b00; font-weight: bold; }
+  #online, #typing { font-size: 13px; color: #555; min-height: 18px; }
+</style>
+</head>
+<body>
+<h2>Secure Connect - quick chat tester</h2>
+<p>Sign up / log in with the API first (or use the form below), then connect to the chat. Open two tabs to see messages go both ways.</p>
+
+<fieldset>
+  <legend>1. Account</legend>
+  <input id="username" placeholder="username (signup only)">
+  <input id="email" placeholder="email">
+  <input id="password" type="password" placeholder="password (8+ chars)">
+  <button id="signup">Sign up</button>
+  <button id="login">Log in</button>
+  <div id="status"></div>
+</fieldset>
+
+<fieldset>
+  <legend>2. Chat</legend>
+  <button id="connect" disabled>Connect</button>
+  <input id="room" value="general" size="10"><button id="join" disabled>Join room</button>
+  <div id="online"></div>
+  <div id="log"></div>
+  <div id="typing"></div>
+  <input id="msg" placeholder="Type a message" size="50" disabled>
+  <button id="send" disabled>Send</button>
+</fieldset>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let token = null, socket = null, currentRoom = 'general', typingTimer;
+
+  function say(text, cls) {
+    const p = document.createElement('p');
+    if (cls) p.className = cls;
+    p.textContent = text;           // textContent, so nobody can inject HTML into the chat
+    $('log').appendChild(p);
+    $('log').scrollTop = $('log').scrollHeight;
+  }
+
+  async function callApi(path) {
+    const body = { email: $('email').value, password: $('password').value };
+    if (path === 'signup') body.username = $('username').value;
+    const res = await fetch('/api/auth/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    $('status').textContent = res.ok ? (data.message) : ('Error: ' + data.error);
+    if (data.token) { token = data.token; $('connect').disabled = false; }
+  }
+  $('signup').onclick = () => callApi('signup');
+  $('login').onclick = () => callApi('login');
+
+  $('connect').onclick = () => {
+    socket = io({ auth: { token } });
+    socket.on('connect_error', (e) => say('Connection failed: ' + e.message, 'sys'));
+    socket.on('chat:ready', (d) => {
+      say(`Connected as ${d.user.username} (${d.user.role})`, 'sys');
+      ['msg', 'send', 'join'].forEach((i) => ($(i).disabled = false));
+    });
+    socket.on('chat:history', (d) => d.messages.forEach((m) => say(`[${d.room}] ${m.username}: ${m.text}`)));
+    socket.on('chat:message', (m) => { say(`[${m.room}] ${m.username}: ${m.text}`); $('typing').textContent = ''; });
+    socket.on('chat:system', (m) => say(m.text, 'sys'));
+    socket.on('chat:announcement', (a) => say(`ANNOUNCEMENT from ${a.from}: ${a.text}`, 'announce'));
+    socket.on('presence:update', (list) => ($('online').textContent = 'Online: ' + list.join(', ')));
+    socket.on('chat:typing', (d) => {
+      $('typing').textContent = d.username + ' is typing...';
+      clearTimeout(typingTimer);
+      typingTimer = setTimeout(() => ($('typing').textContent = ''), 1500);
+    });
+  };
+
+  $('join').onclick = () => {
+    socket.emit('chat:join', $('room').value, (r) => {
+      if (r.ok) { currentRoom = r.room; say('Joined room ' + r.room, 'sys'); } else say(r.error, 'sys');
+    });
+  };
+
+  function send() {
+    const text = $('msg').value;
+    if (!text.trim()) return;
+    socket.emit('chat:message', { room: currentRoom, text }, (r) => { if (!r.ok) say(r.error, 'sys'); });
+    $('msg').value = '';
+  }
+  $('send').onclick = send;
+  $('msg').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); else socket.emit('chat:typing', currentRoom); });
+</script>
+</body>
+</html>
